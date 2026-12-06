@@ -1,0 +1,12 @@
+#!/bin/bash
+# Opent een terminal met de laatste status en de lopende logs.
+if command -v xfce4-terminal >/dev/null 2>&1; then
+  exec xfce4-terminal --title="Tado verwarming" --hold -e "journalctl --user -n 80 -fu tado-away"
+fi
+if command -v gnome-terminal >/dev/null 2>&1; then
+  exec gnome-terminal --title="Tado verwarming" -- journalctl --user -n 80 -fu tado-away
+fi
+if command -v konsole >/dev/null 2>&1; then
+  exec konsole --hold -p tabtitle="Tado verwarming" -e journalctl --user -n 80 -fu tado-away
+fi
+exec x-terminal-emulator -e journalctl --user -n 80 -fu tado-away

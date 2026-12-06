@@ -299,16 +299,63 @@ def run_once(dry_run: bool) -> int:
     return 0
 
 
+def login_and_save() -> int:
+    """Eenmalig inloggen. Het refresh-token komt in STATE_FILE, niet op het scherm."""
+    state_path = Path(os.environ.get("STATE_FILE", DEFAULT_STATE))
+    started = request_json(
+        "POST",
+        "https://login.tado.com/oauth2/device_authorize",
+        form={"client_id": TADO_CLIENT_ID, "scope": "offline_access"},
+    )
+    url = started.get("verification_uri_complete") or started.get("verification_uri")
+    print(f"Open deze link en log in: {url}")
+    print(f"Code: {started.get('user_code')}")
+    interval = int(started.get("interval") or 5)
+    deadline = time.time() + int(started.get("expires_in") or 300)
+    while time.time() < deadline:
+        time.sleep(interval)
+        try:
+            token = request_json(
+                "POST",
+                DEFAULT_TOKEN_URL,
+                form={
+                    "client_id": TADO_CLIENT_ID,
+                    "device_code": started["device_code"],
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                },
+            )
+        except HttpFailure as exc:
+            if exc.status in {400, 428}:
+                continue
+            print(str(exc), file=sys.stderr)
+            return 1
+        if token.get("refresh_token"):
+            state = load_state(state_path)
+            state["refresh_token"] = token["refresh_token"]
+            save_state(state_path, state)
+            try:
+                state_path.chmod(0o600)
+            except OSError:
+                pass
+            print(f"Ingelogd. Token staat in {state_path}")
+            return 0
+    print("De link is verlopen. Start --login opnieuw.", file=sys.stderr)
+    return 1
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="alleen printen, Tado niet wijzigen")
     parser.add_argument("--loop", action="store_true", help="blijf draaien")
+    parser.add_argument("--login", action="store_true", help="eenmalig inloggen op deze computer")
     parser.add_argument("--interval", type=int, default=int(os.environ.get("INTERVAL", "120")))
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.login:
+        return login_and_save()
     if not args.loop:
         return run_once(args.dry_run)
     while True:
