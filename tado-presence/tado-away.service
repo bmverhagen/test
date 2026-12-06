@@ -1,0 +1,14 @@
+[Unit]
+Description=Tado verwarming uit als Annejet en de iPhone 13 weg zijn
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tado-away --loop --interval 120
+Restart=always
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

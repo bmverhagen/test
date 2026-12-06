@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tado verwarming
+Comment=Status en logs van de verwarming
+Exec=%h/.local/bin/tado-away-status
+Icon=utilities-terminal
+Terminal=false
+Categories=Utility;System;
+StartupNotify=true
