@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
-"""Zet alle Tado-kamers uit zolang jij weg bent, en hervat het schema als je thuiskomt.
+"""Zet alle Tado-kamers uit als Annejet én de iPhone 13 van Bas weg zijn.
 
-"Jij" is de ingelogde Tado-gebruiker. Alleen telefoons van dat account met
-locatievoorziening aan tellen mee. Een telefoon die thuis blijft liggen houdt
-het huis op het schema. Een telefoon zonder verse locatie telt niet als "weg".
+De iPhone 17 telt niet mee, ook niet als die van Bas is en locatie aan heeft.
+Uit alleen als beide vereiste telefoons een verse locatie hebben en weg zijn.
+Is één van de twee thuis, dan geldt het huis als thuis. Een ontbrekende of
+verouderde locatie zet de verwarming niet uit.
 
-Eerste keer dat het script je thuis ziet, verandert het niets. Zo blijft een
-handmatige stand (bijvoorbeeld de woonkamer uit) staan. Pas na een echte
-overgang weg -> thuis wordt het schema hervat.
+Eerste keer dat het script thuis ziet, verandert het niets. Het schema wordt
+alleen hervat bij de overgang weg -> thuis.
 
-Het refresh-token van Tado wisselt bij elk gebruik. Dit script bewaart het in
-hetzelfde bestand als het eerdere Shelly-script, zodat dat token geldig blijft.
+Het refresh-token van Tado wisselt bij elk gebruik en staat in STATE_FILE.
 
-Eenmalig:
+Draaiend, elke 2 minuten:
 
-  python3 tado_away.py --dry-run
-  python3 tado_away.py
-
-Cron, elke twee minuten:
-
-  */2 * * * * /usr/bin/python3 /pad/tado_away.py
+  python3 tado_away.py --loop --interval 120
 """
 
 from __future__ import annotations
@@ -32,7 +26,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 TADO_CLIENT_ID = "1bb50063-6b0c-4d11-bd99-387f4a91cc46"
 DEFAULT_TOKEN_URL = "https://login.tado.com/oauth2/token"
@@ -83,46 +79,73 @@ def save_state(path: Path, state: dict) -> None:
     tmp.replace(path)
 
 
-def presence_from_devices(devices: list[dict], owner_name: str) -> tuple[str, list[str]]:
-    """Bepaal home, away of unknown voor de telefoons van owner_name.
+def _is_annejet(device: dict) -> bool:
+    return "annejet" in (device.get("ownerName") or "").lower()
 
-    home: minstens één verse locatie is thuis.
-    away: elke telefoon met locatie-aan heeft een verse locatie en die is weg.
-    unknown: geen bruikbare telefoon, of een locatie is te oud om "weg" te vertrouwen.
+
+def _is_bas_iphone_13(device: dict) -> bool:
+    name = device.get("name") or ""
+    owner = (device.get("ownerName") or "").lower()
+    if "17" in name:
+        return False
+    return "bas" in owner and "13" in name
+
+
+def _is_iphone_17(device: dict) -> bool:
+    return "17" in (device.get("name") or "")
+
+
+def _phone_status(device: dict) -> str:
+    """home, away of unknown voor één toestel."""
+    settings = device.get("settings") or {}
+    if not settings.get("geoTrackingEnabled"):
+        return "unknown"
+    location = device.get("location") or {}
+    if not location or location.get("stale") or location.get("atHome") is None:
+        return "unknown"
+    return "home" if location.get("atHome") else "away"
+
+
+def presence_from_devices(devices: list[dict], owner_name: str | None = None) -> tuple[str, list[str]]:
+    """Weg alleen als Annejet én de iPhone 13 van Bas allebei vers én weg zijn.
+
+    owner_name blijft in de handtekening zodat oudere aanroepen niet breken.
+    De iPhone 17 wordt nooit gebruikt.
     """
-    mine = []
-    for device in devices:
-        if device.get("ownerName") != owner_name:
-            continue
-        settings = device.get("settings") or {}
-        if not settings.get("geoTrackingEnabled"):
-            continue
-        mine.append(device)
-    if not mine:
-        return "unknown", []
-
+    del owner_name
     labels = []
-    seen_home = False
-    seen_stale = False
-    seen_away = False
-    for device in mine:
-        label = device.get("name") or "telefoon"
-        location = device.get("location") or {}
-        if not location or location.get("stale"):
-            seen_stale = True
-            labels.append(f"{label}: locatie verouderd")
-            continue
-        if location.get("atHome"):
-            seen_home = True
-            labels.append(f"{label}: thuis")
-        else:
-            seen_away = True
-            labels.append(f"{label}: weg")
-    if seen_home:
+    for device in devices:
+        if _is_iphone_17(device):
+            labels.append(f"{device.get('name') or 'iPhone 17'}: genegeerd")
+    annejet = [device for device in devices if _is_annejet(device)]
+    iphone_13 = [device for device in devices if _is_bas_iphone_13(device)]
+
+    def describe(group: list[dict], who: str) -> str:
+        if not group:
+            labels.append(f"{who}: niet gevonden")
+            return "unknown"
+        statuses = [_phone_status(device) for device in group]
+        for device, status in zip(group, statuses):
+            name = device.get("name") or who
+            if status == "home":
+                labels.append(f"{name} ({who}): thuis")
+            elif status == "away":
+                labels.append(f"{name} ({who}): weg")
+            else:
+                labels.append(f"{name} ({who}): locatie onbekend")
+        if any(status == "home" for status in statuses):
+            return "home"
+        if statuses and all(status == "away" for status in statuses):
+            return "away"
+        return "unknown"
+
+    annejet_state = describe(annejet, "Annejet")
+    iphone_13_state = describe(iphone_13, "iPhone 13")
+    if annejet_state == "away" and iphone_13_state == "away":
+        return "away", labels
+    if annejet_state == "home" or iphone_13_state == "home":
         return "home", labels
-    if seen_stale or not seen_away:
-        return "unknown", labels
-    return "away", labels
+    return "unknown", labels
 
 
 def action_for(presence: str, last: str | None) -> str:
@@ -222,8 +245,10 @@ def run_once(dry_run: bool) -> int:
     action = action_for(presence, last if isinstance(last, str) else None)
     prefix = "dry-run: " if dry_run else ""
     locked = "vastgezet" if home_state.get("presenceLocked") else "automatisch"
+    now = datetime.now(ZoneInfo("Europe/Amsterdam")).strftime("%Y-%m-%d %H:%M")
+    print(f"{now} Europe/Amsterdam")
     print(f"account {owner}")
-    print(f"huis-stand {home_state.get('presence')} ({locked}), script kijkt naar jouw telefoons")
+    print(f"huis-stand {home_state.get('presence')} ({locked}), regel: Annejet én iPhone 13 weg. iPhone 17 telt niet mee")
     for label in labels:
         print(f"  {label}")
     if not labels:

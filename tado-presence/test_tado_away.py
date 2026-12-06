@@ -5,48 +5,56 @@ from tado_away import action_for, presence_from_devices, room_needs_off
 
 def phone(name, owner, at_home=None, stale=False, geo=True):
     device = {"name": name, "ownerName": owner, "settings": {"geoTrackingEnabled": geo}}
-    if at_home is None:
+    if at_home is None and not stale:
         return device
     device["location"] = {"atHome": at_home, "stale": stale}
     return device
 
 
 class PresenceTests(unittest.TestCase):
-    def test_any_fresh_phone_at_home_counts_as_home(self):
+    def test_both_away_turns_the_house_away(self):
         devices = [
-            phone("iPhone 17", "Bas", at_home=False),
-            phone("iPhone 13 Pro", "Bas", at_home=True),
-            phone("iPhone 14", "Annejet", at_home=False, geo=False),
+            phone("iPhone 14", "Annejet Warmenhoven", at_home=False),
+            phone("iPhone 13 Pro", "Bas Verhagen", at_home=False),
+            phone("iPhone 17", "Bas Verhagen", at_home=True),
         ]
-        presence, _labels = presence_from_devices(devices, "Bas")
-        self.assertEqual(presence, "home")
-
-    def test_all_fresh_phones_away(self):
-        devices = [
-            phone("iPhone 17", "Bas", at_home=False),
-            phone("iPhone 13 Pro", "Bas", at_home=False),
-        ]
-        presence, _labels = presence_from_devices(devices, "Bas")
+        presence, labels = presence_from_devices(devices)
         self.assertEqual(presence, "away")
+        self.assertTrue(any("genegeerd" in label for label in labels))
 
-    def test_stale_phone_blocks_away(self):
+    def test_iphone_17_at_home_does_not_keep_the_heating_on(self):
         devices = [
-            phone("iPhone 17", "Bas", at_home=False),
-            phone("iPhone 13 Pro", "Bas", at_home=False, stale=True),
+            phone("iPhone 14", "Annejet Warmenhoven", at_home=False),
+            phone("iPhone 13 Pro", "Bas Verhagen", at_home=False),
+            phone("iPhone 17", "Bas Verhagen", at_home=True),
         ]
-        presence, _labels = presence_from_devices(devices, "Bas")
-        self.assertEqual(presence, "unknown")
+        self.assertEqual(presence_from_devices(devices)[0], "away")
 
-    def test_other_people_are_ignored(self):
-        devices = [phone("iPhone 14", "Annejet", at_home=True)]
-        presence, labels = presence_from_devices(devices, "Bas")
-        self.assertEqual(presence, "unknown")
-        self.assertEqual(labels, [])
+    def test_annejet_home_keeps_heating(self):
+        devices = [
+            phone("iPhone 14", "Annejet Warmenhoven", at_home=True),
+            phone("iPhone 13 Pro", "Bas Verhagen", at_home=False),
+            phone("iPhone 17", "Bas Verhagen", at_home=False),
+        ]
+        self.assertEqual(presence_from_devices(devices)[0], "home")
 
-    def test_geo_off_is_ignored(self):
-        devices = [phone("iPhone 17", "Bas", geo=False)]
-        presence, _labels = presence_from_devices(devices, "Bas")
-        self.assertEqual(presence, "unknown")
+    def test_iphone_13_home_keeps_heating(self):
+        devices = [
+            phone("iPhone 14", "Annejet Warmenhoven", at_home=False),
+            phone("iPhone 13 Pro", "Bas Verhagen", at_home=True),
+        ]
+        self.assertEqual(presence_from_devices(devices)[0], "home")
+
+    def test_stale_required_phone_does_not_count_as_away(self):
+        devices = [
+            phone("iPhone 14", "Annejet Warmenhoven", at_home=False, stale=True),
+            phone("iPhone 13 Pro", "Bas Verhagen", at_home=False),
+        ]
+        self.assertEqual(presence_from_devices(devices)[0], "unknown")
+
+    def test_missing_annejet_is_unknown(self):
+        devices = [phone("iPhone 13 Pro", "Bas Verhagen", at_home=False)]
+        self.assertEqual(presence_from_devices(devices)[0], "unknown")
 
 
 class ActionTests(unittest.TestCase):
